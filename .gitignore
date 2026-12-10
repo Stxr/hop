@@ -1,0 +1,10 @@
+# Compiled binaries
+/hop
+/hop.exe
+/dist/
+*.tmp
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
