@@ -27,6 +27,7 @@ type Config struct {
 	ClusterSecret  string   `json:"cluster_secret"`
 	Port           int      `json:"port"`
 	DiscoveryPort  int      `json:"discovery_port"`
+	AdvertiseIP    string   `json:"advertise_ip,omitempty"` // optional manual LAN IP override
 	Tags           []string `json:"tags"`
 	Agents         []string `json:"agents"`
 	Adapter        string   `json:"adapter"`          // auto | inbox | cmd | conversation | echo
@@ -275,48 +276,143 @@ func MergeTags(existing []string, extraCSV string) []string {
 	return out
 }
 
+// LANIPCandidate represents one local IPv4 address discovered on a network interface.
+type LANIPCandidate struct {
+	Interface string
+	IP        net.IP
+	PrefixLen int
+}
+
 // PrimaryLANIP returns the best non-loopback IPv4 LAN address for advertising to peers.
+// It avoids virtual proxy/TUN interfaces (such as Clash/Mihomo/sing-box 198.18.0.0/15),
+// Docker bridges, and CGNAT tunnels when a real RFC 1918 LAN address is available.
 func PrimaryLANIP() string {
+	if env := strings.TrimSpace(os.Getenv("HOP_HOST")); env != "" {
+		return env
+	}
+
+	var dialHint string
 	if conn, err := net.Dial("udp4", "1.1.1.1:80"); err == nil {
 		defer conn.Close()
-		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok && addr.IP != nil && !addr.IP.IsLoopback() {
-			if ip4 := addr.IP.To4(); ip4 != nil {
-				return ip4.String()
+		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok && addr.IP != nil {
+			if ip4 := addr.IP.To4(); ip4 != nil && !ip4.IsLoopback() {
+				dialHint = ip4.String()
 			}
 		}
 	}
+
+	var candidates []LANIPCandidate
 	ifaces, err := net.Interfaces()
-	if err != nil {
-		return "127.0.0.1"
-	}
-	var fallback string
-	for _, iface := range ifaces {
-		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
-			continue
-		}
-		addrs, err := iface.Addrs()
-		if err != nil {
-			continue
-		}
-		for _, a := range addrs {
-			ipNet, ok := a.(*net.IPNet)
-			if !ok || ipNet.IP == nil {
+	if err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
 				continue
 			}
-			ip4 := ipNet.IP.To4()
-			if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+			addrs, err := iface.Addrs()
+			if err != nil {
 				continue
 			}
-			if ip4.IsPrivate() {
-				return ip4.String()
-			}
-			if fallback == "" {
-				fallback = ip4.String()
+			for _, a := range addrs {
+				ipNet, ok := a.(*net.IPNet)
+				if !ok || ipNet.IP == nil {
+					continue
+				}
+				ip4 := ipNet.IP.To4()
+				if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+					continue
+				}
+				ones, _ := ipNet.Mask.Size()
+				candidates = append(candidates, LANIPCandidate{
+					Interface: iface.Name,
+					IP:        ip4,
+					PrefixLen: ones,
+				})
 			}
 		}
 	}
-	if fallback != "" {
-		return fallback
+
+	if best := SelectBestLANIP(candidates, dialHint); best != "" {
+		return best
+	}
+	if dialHint != "" {
+		return dialHint
 	}
 	return "127.0.0.1"
+}
+
+// SelectBestLANIP picks the highest-priority LAN IPv4 address from interface candidates.
+func SelectBestLANIP(candidates []LANIPCandidate, dialHint string) string {
+	bestIP := ""
+	bestScore := -1 << 30
+	for _, c := range candidates {
+		ip4 := c.IP.To4()
+		if ip4 == nil || ip4.IsLoopback() || ip4.IsLinkLocalUnicast() {
+			continue
+		}
+		score := scoreLANIP(c.Interface, ip4, c.PrefixLen, dialHint)
+		if score > bestScore {
+			bestScore = score
+			bestIP = ip4.String()
+		}
+	}
+	return bestIP
+}
+
+func scoreLANIP(ifaceName string, ip4 net.IP, prefixLen int, dialHint string) int {
+	score := 0
+
+	// Classify IP range.
+	switch {
+	case isBenchmarkTUN(ip4): // 198.18.0.0/15 (Clash / Mihomo / sing-box / Surge TUN fake-ip)
+		score -= 200
+	case ip4[0] == 192 && ip4[1] == 168: // 192.168.0.0/16 — standard home/office LAN
+		score += 100
+	case ip4[0] == 10: // 10.0.0.0/8 — office/enterprise LAN
+		score += 85
+	case ip4[0] == 172 && ip4[1] >= 16 && ip4[1] <= 31: // 172.16.0.0/12 — LAN or Docker/WSL NAT
+		score += 65
+	case ip4[0] == 100 && ip4[1] >= 64 && ip4[1] <= 127: // 100.64.0.0/10 — CGNAT / Tailscale
+		score += 20
+	default:
+		score += 10
+	}
+
+	// Normal LAN subnets are typically /16../28; /30-/32 are usually point-to-point TUN/VPN links.
+	if prefixLen >= 16 && prefixLen <= 28 {
+		score += 20
+	} else if prefixLen >= 30 || prefixLen == 0 {
+		score -= 40
+	}
+
+	// Penalize well-known virtual/bridge/tunnel interface names.
+	if isVirtualInterface(ifaceName) {
+		score -= 70
+	}
+
+	// Prefer the OS default-route interface ONLY when it is a real RFC 1918 LAN IP (not a TUN proxy).
+	if dialHint != "" && ip4.String() == dialHint && ip4.IsPrivate() && !isVirtualInterface(ifaceName) && prefixLen < 30 {
+		score += 25
+	}
+
+	return score
+}
+
+func isBenchmarkTUN(ip4 net.IP) bool {
+	return ip4[0] == 198 && (ip4[1] == 18 || ip4[1] == 19)
+}
+
+func isVirtualInterface(name string) bool {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	prefixes := []string{
+		"tun", "utun", "tap", "wg", "tailscale", "ts", "zt",
+		"docker", "br-", "veth", "virbr", "cni", "flannel", "kube",
+		"vboxnet", "vmnet", "mihomo", "clash", "sing", "meta",
+		"vethernet", "wsl", "podman",
+	}
+	for _, p := range prefixes {
+		if strings.HasPrefix(lower, p) {
+			return true
+		}
+	}
+	return false
 }

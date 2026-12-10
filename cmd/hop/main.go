@@ -101,6 +101,7 @@ func cmdInit(args []string) error {
 	adapterMode := fs.String("adapter", "", "Inbound adapter: auto | inbox | cmd | conversation | echo")
 	agentCmd := fs.String("cmd", "", "Custom agent command template (e.g. 'agy -p {{prompt}}')")
 	port := fs.Int("port", 0, "HTTP port (default 42700)")
+	host := fs.String("host", "", "Override advertised LAN IP (or 'auto' to auto-detect)")
 	workDir := fs.String("workdir", "", "Default working directory for inbound agent runs")
 	skipAgy := fs.Bool("no-agy", false, "Skip registering MCP server & skill into ~/.gemini/config")
 	if err := parseFlagsInterspersed(fs, args); err != nil {
@@ -132,6 +133,13 @@ func cmdInit(args []string) error {
 	}
 	if *port > 0 {
 		cfg.Port = *port
+	}
+	if h := strings.TrimSpace(*host); h != "" {
+		if strings.EqualFold(h, "auto") {
+			cfg.AdvertiseIP = ""
+		} else {
+			cfg.AdvertiseIP = h
+		}
 	}
 	if strings.TrimSpace(*workDir) != "" {
 		cfg.WorkDir = strings.TrimSpace(*workDir)
@@ -171,6 +179,7 @@ func cmdUp(args []string) error {
 	tags := fs.String("tags", "", "Extra comma-separated capability tags")
 	adapterMode := fs.String("adapter", "", "Inbound adapter: auto | inbox | cmd | conversation | echo")
 	port := fs.Int("port", 0, "Override HTTP listen port")
+	host := fs.String("host", "", "Override advertised LAN IP (or 'auto' to auto-detect)")
 	if err := parseFlagsInterspersed(fs, args); err != nil {
 		return err
 	}
@@ -199,6 +208,14 @@ func cmdUp(args []string) error {
 	}
 	if *port > 0 {
 		cfg.Port = *port
+		dirty = true
+	}
+	if h := strings.TrimSpace(*host); h != "" {
+		if strings.EqualFold(h, "auto") {
+			cfg.AdvertiseIP = ""
+		} else {
+			cfg.AdvertiseIP = h
+		}
 		dirty = true
 	}
 	if dirty {

@@ -51,6 +51,10 @@ func New(homeDir string, cfg *config.Config) (*Daemon, error) {
 		return nil, err
 	}
 	reg := discovery.NewRegistry(cfg.NodeID, cfg.ClusterID)
+	advIP := strings.TrimSpace(cfg.AdvertiseIP)
+	if advIP == "" {
+		advIP = config.PrimaryLANIP()
+	}
 	d := &Daemon{
 		homeDir:     homeDir,
 		cfg:         cfg,
@@ -59,7 +63,7 @@ func New(homeDir string, cfg *config.Config) (*Daemon, error) {
 		adapter:     adapter.Resolve(cfg),
 		client:      NewClient(cfg),
 		invites:     &InviteManager{},
-		advertiseIP: config.PrimaryLANIP(),
+		advertiseIP: advIP,
 		actualPort:  cfg.Port,
 	}
 	d.discoverer = discovery.NewDiscoverer(reg, cfg.DiscoveryPort, d.beacon)
