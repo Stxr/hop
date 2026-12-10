@@ -143,8 +143,8 @@ func (d *Daemon) HandoffLocal(ctx context.Context, req protocol.LocalHandoffRequ
 		return protocol.Thread{}, fmt.Errorf("peer %s rejected handoff: %s", peer.Name, ack.Message)
 	}
 
-	// Phase 2: Commit locally and sync progress back to origin node.
-	if err := d.store.SaveThread(&next); err != nil {
+	// Phase 2: Commit locally without clobbering a faster peer sync, then notify origin.
+	if _, err := d.store.SaveThreadIfNewer(&next); err != nil {
 		return next, fmt.Errorf("save local thread after handoff: %w", err)
 	}
 	d.notifyOriginAsync(next)

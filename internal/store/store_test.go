@@ -85,3 +85,42 @@ func TestArtifactStoreAndLookup(t *testing.T) {
 		t.Fatalf("artifact content mismatch: err=%v", err)
 	}
 }
+
+func TestSaveThreadIfNewerPreventsStaleOverwrite(t *testing.T) {
+	st, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	completed := &protocol.Thread{
+		ThreadID:  "th_race",
+		Status:    protocol.StatusCompleted,
+		HopCount:  1,
+		UpdatedAt: now,
+		History: []protocol.HopEntry{
+			{Hop: 1, Action: "handoff"},
+			{Hop: 1, Action: "complete"},
+		},
+	}
+	if saved, err := st.SaveThreadIfNewer(completed); err != nil || !saved {
+		t.Fatalf("expected initial save to succeed: saved=%v err=%v", saved, err)
+	}
+
+	// Older handoff commit arriving after fast peer completion must NOT overwrite.
+	staleHandoff := &protocol.Thread{
+		ThreadID:  "th_race",
+		Status:    protocol.StatusActive,
+		HopCount:  1,
+		UpdatedAt: now.Add(time.Second),
+		History: []protocol.HopEntry{
+			{Hop: 1, Action: "handoff"},
+		},
+	}
+	if saved, err := st.SaveThreadIfNewer(staleHandoff); err != nil || saved {
+		t.Fatalf("expected stale handoff not to overwrite completed thread: saved=%v err=%v", saved, err)
+	}
+	got, err := st.GetThread("th_race")
+	if err != nil || got.Status != protocol.StatusCompleted {
+		t.Fatalf("expected completed status preserved, got %+v (err=%v)", got, err)
+	}
+}

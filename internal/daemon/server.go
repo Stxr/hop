@@ -395,19 +395,14 @@ func (d *Daemon) handleThreadSync(w http.ResponseWriter, r *http.Request, body [
 		http.Error(w, "missing thread_id", http.StatusBadRequest)
 		return
 	}
-	if existing, err := d.store.GetThread(ev.Thread.ThreadID); err == nil {
-		if existing.HopCount > ev.Thread.HopCount {
-			writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "ignored": true})
-			return
-		}
-		if existing.HopCount == ev.Thread.HopCount && existing.UpdatedAt.After(ev.Thread.UpdatedAt) {
-			writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "ignored": true})
-			return
-		}
-	}
 	d.downloadMissingArtifacts(r.Context(), &ev.Thread)
-	if err := d.store.SaveThread(&ev.Thread); err != nil {
+	saved, err := d.store.SaveThreadIfNewer(&ev.Thread)
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if !saved {
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "ignored": true})
 		return
 	}
 	if ev.Thread.Status == protocol.StatusCompleted {

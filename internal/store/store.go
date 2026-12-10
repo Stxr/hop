@@ -75,7 +75,45 @@ func (s *Store) SaveThread(t *protocol.Thread) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.writeThreadLocked(id, t)
+}
 
+// SaveThreadIfNewer atomically saves t unless the stored snapshot is already newer
+// (higher HopCount, longer History, or later UpdatedAt). Returns true if t was saved.
+func (s *Store) SaveThreadIfNewer(t *protocol.Thread) (bool, error) {
+	id, err := sanitizeID(t.ThreadID)
+	if err != nil {
+		return false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	path := filepath.Join(s.threadsDir, id+".json")
+	if data, err := os.ReadFile(path); err == nil {
+		var existing protocol.Thread
+		if err := json.Unmarshal(data, &existing); err == nil {
+			if isStrictlyNewer(&existing, t) {
+				return false, nil
+			}
+		}
+	}
+	if err := s.writeThreadLocked(id, t); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func isStrictlyNewer(existing, candidate *protocol.Thread) bool {
+	if existing.HopCount != candidate.HopCount {
+		return existing.HopCount > candidate.HopCount
+	}
+	if len(existing.History) != len(candidate.History) {
+		return len(existing.History) > len(candidate.History)
+	}
+	return existing.UpdatedAt.After(candidate.UpdatedAt)
+}
+
+func (s *Store) writeThreadLocked(id string, t *protocol.Thread) error {
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
 		return err
